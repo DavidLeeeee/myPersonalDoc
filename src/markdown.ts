@@ -6,7 +6,8 @@ const marked = new Marked({ gfm: true, breaks: true });
 /** 마크다운 → 안전한 HTML (스크립트 등은 DOMPurify가 제거) */
 export function renderMarkdown(src: string): string {
   const html = marked.parse(src, { async: false }) as string;
-  return DOMPurify.sanitize(html);
+  // 체크박스를 클릭할 수 있게 disabled 제거 (클릭하면 원문의 [ ]/[x]를 바꿈)
+  return DOMPurify.sanitize(html).replace(/(<input[^>]*?) disabled=""/g, "$1");
 }
 
 export function isExternalUrl(href: string): boolean {

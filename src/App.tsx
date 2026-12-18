@@ -10,6 +10,8 @@ import { Editor, type EditorHandle, type ViewMode } from "./components/Editor";
 import { PromptDialog, type PromptRequest } from "./components/PromptDialog";
 import { DocFinder } from "./components/DocFinder";
 import { WelcomeScreen } from "./components/WelcomeScreen";
+import { Menu } from "./components/Menu";
+import { HelpDialog } from "./components/HelpDialog";
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
 
@@ -43,9 +45,12 @@ export default function App() {
   const [doc, setDoc] = useState<DocMeta | null>(null);
   const [content, setContent] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
-  const [mode, setMode] = useState<ViewMode>((store.get("viewMode") as ViewMode) || "split");
+  // 기존 문서는 "보기"로 열고, 편집 버튼을 누르면 "분할"로 들어간다
+  const [mode, setMode] = useState<ViewMode>("preview");
+  const [explorerOpen, setExplorerOpen] = useState(store.get("explorerOpen") !== "0");
   const [prompt, setPrompt] = useState<PromptRequest | null>(null);
   const [finder, setFinder] = useState<"search" | "link" | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const editorRef = useRef<EditorHandle>(null);
@@ -128,7 +133,22 @@ export default function App() {
     if (root && topic) store.set(`lastTopic:${root}`, topic);
   }, [root, topic]);
 
-  useEffect(() => store.set("viewMode", mode), [mode]);
+  useEffect(() => store.set("explorerOpen", explorerOpen ? "1" : "0"), [explorerOpen]);
+
+  /** 주제 클릭: 탐색 탭이 닫혀 있으면 자동으로 다시 연다 */
+  const selectTopic = (name: string) => {
+    setTopic(name);
+    setExplorerOpen(true);
+  };
+
+  const startEdit = () => {
+    setMode("split");
+    window.setTimeout(() => editorRef.current?.focus(), 30);
+  };
+  const finishEdit = () => {
+    void flush();
+    setMode("preview");
+  };
 
   // ── 워크스페이스 ───────────────────────────────────
   const clearDoc = () => {
@@ -191,7 +211,7 @@ export default function App() {
 
   // ── 문서 열기/생성/변경 ─────────────────────────────
   const openDoc = useCallback(
-    async (meta: DocMeta) => {
+    async (meta: DocMeta, opts?: { edit?: boolean }) => {
       if (!(await flush())) return; // 저장 실패 시 현재 문서 유지 (내용 유실 방지)
       try {
         const text = await api.readDocument(meta.path);
@@ -200,6 +220,7 @@ export default function App() {
         setDoc(meta);
         setSaveState("saved");
         setTopic(meta.topic);
+        setMode(opts?.edit ? "split" : "preview");
       } catch (e) {
         showToast(errMsg(e));
       }
@@ -260,8 +281,7 @@ export default function App() {
       onSubmit: async (title) => {
         const meta = await api.createDocument(topic, title);
         await Promise.all([refreshDocs(), refreshTopics()]);
-        await openDoc(meta);
-        if (mode === "preview") setMode("split");
+        await openDoc(meta, { edit: true }); // 새 문서는 바로 편집(분할)으로
         window.setTimeout(() => editorRef.current?.focus(), 50);
       },
     });
@@ -338,9 +358,13 @@ export default function App() {
     } else if (k === "n") {
       e.preventDefault();
       createDoc();
-    } else if (k === "e") {
+    } else if (k === "e" && docRef.current) {
       e.preventDefault();
-      setMode((m) => (m === "edit" ? "split" : m === "split" ? "preview" : "edit"));
+      if (mode === "preview") startEdit();
+      else finishEdit();
+    } else if (e.key === "\\") {
+      e.preventDefault();
+      setExplorerOpen((o) => !o);
     }
   };
   useEffect(() => {
@@ -363,25 +387,41 @@ export default function App() {
 
   const saveLabel = { saved: "저장됨", dirty: "수정됨", saving: "저장 중…", error: "저장 실패" }[saveState];
 
+  const reopenBtn = !explorerOpen && (
+    <button className="ghost icon reopen-btn" onClick={() => setExplorerOpen(true)} title="탐색 탭 열기 (Ctrl+\)">
+      »
+    </button>
+  );
+
   return (
-    <div className="app">
+    <div className={`app ${explorerOpen ? "" : "explorer-closed"}`}>
       <Sidebar
         root={root}
         topics={topics}
         selected={topic}
-        onSelect={setTopic}
+        onSelect={selectTopic}
         onCreate={createTopic}
         onRename={renameTopic}
         onSearch={() => setFinder("search")}
         onChangeFolder={chooseFolder}
         onCloseFolder={closeWorkspace}
       />
-      <DocList topic={topic} docs={docs} current={doc?.path ?? null} onOpen={openDoc} onCreate={createDoc} />
+      {explorerOpen && (
+        <DocList
+          topic={topic}
+          docs={docs}
+          current={doc?.path ?? null}
+          onOpen={openDoc}
+          onCreate={createDoc}
+          onCollapse={() => setExplorerOpen(false)}
+        />
+      )}
 
       <main className="main">
         {doc ? (
           <>
             <header className="doc-head">
+              {reopenBtn}
               <div className="doc-head-title">
                 <h1 onDoubleClick={renameDoc} title="더블클릭하면 제목 변경">
                   {doc.title}
@@ -392,25 +432,37 @@ export default function App() {
               </div>
               <div className="doc-head-actions">
                 <span className={`save-state ${saveState}`}>{saveLabel}</span>
-                <div className="segmented" title="보기 전환 (Ctrl+E)">
-                  {(["edit", "split", "preview"] as ViewMode[]).map((m) => (
-                    <button key={m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>
-                      {{ edit: "편집", split: "분할", preview: "보기" }[m]}
+                {mode === "preview" ? (
+                  <button className="primary small edit-btn" onClick={startEdit} title="편집 (Ctrl+E)">
+                    ✏️ 편집
+                  </button>
+                ) : (
+                  <>
+                    <div className="segmented" title="편집 화면 배치">
+                      <button className={mode === "split" ? "on" : ""} onClick={() => setMode("split")}>
+                        분할
+                      </button>
+                      <button className={mode === "edit" ? "on" : ""} onClick={() => setMode("edit")}>
+                        원문만
+                      </button>
+                    </div>
+                    <button className="primary small" onClick={finishEdit} title="보기로 돌아가기 (Ctrl+E / Esc)">
+                      ✓ 완료
                     </button>
-                  ))}
-                </div>
-                <button className="ghost small" onClick={() => setFinder("link")} title="다른 문서로 가는 링크 삽입">
-                  문서 링크
-                </button>
-                <button className="ghost small" onClick={renameDoc}>
-                  이름 변경
-                </button>
-                <button className="ghost small" onClick={revealDoc}>
-                  폴더에서 보기
-                </button>
-                <button className="ghost small danger" onClick={deleteDoc}>
-                  삭제
-                </button>
+                  </>
+                )}
+                <Menu
+                  title="문서 메뉴"
+                  items={[
+                    { label: "문서 링크 삽입", onClick: () => setFinder("link") },
+                    { label: "이름 변경", onClick: renameDoc },
+                    { label: "폴더에서 보기", onClick: revealDoc },
+                    "separator",
+                    { label: "단축키 · 편의 기능", onClick: () => setHelpOpen(true) },
+                    "separator",
+                    { label: "삭제", onClick: deleteDoc, danger: true },
+                  ]}
+                />
               </div>
             </header>
             <Editor
@@ -422,15 +474,22 @@ export default function App() {
               mode={mode}
               onOpenInternal={openByPath}
               onOpenExternal={openExternal}
+              onExitEdit={finishEdit}
             />
           </>
         ) : (
-          <div className="main-empty muted">
-            <p>문서를 선택하거나 새로 만드세요.</p>
-            <p className="shortcuts">
-              <kbd>Ctrl+N</kbd> 새 문서 · <kbd>Ctrl+P</kbd> 검색 · <kbd>Ctrl+S</kbd> 저장 · <kbd>Ctrl+E</kbd> 보기 전환
-            </p>
-          </div>
+          <>
+            {reopenBtn && <header className="doc-head bare">{reopenBtn}</header>}
+            <div className="main-empty muted">
+              <p>문서를 선택하거나 새로 만드세요.</p>
+              <p className="shortcuts">
+                <kbd>Ctrl+N</kbd> 새 문서 · <kbd>Ctrl+P</kbd> 검색 · <kbd>Ctrl+E</kbd> 편집/보기 ·{" "}
+                <button className="link" onClick={() => setHelpOpen(true)}>
+                  단축키 전체
+                </button>
+              </p>
+            </div>
+          </>
         )}
       </main>
 
@@ -447,11 +506,12 @@ export default function App() {
             if (finder === "search") void openDoc(target);
             else if (doc) {
               if (mode === "preview") setMode("split");
-              window.setTimeout(() => editorRef.current?.insertText(docLinkMarkdown(doc.path, target)), 0);
+              window.setTimeout(() => editorRef.current?.insertText(docLinkMarkdown(doc.path, target)), 30);
             }
           }}
         />
       )}
+      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

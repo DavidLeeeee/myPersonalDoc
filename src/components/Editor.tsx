@@ -1,5 +1,18 @@
 import { useDeferredValue, useImperativeHandle, useMemo, useRef, type Ref } from "react";
 import { isExternalUrl, renderMarkdown, resolveLink } from "../markdown";
+import {
+  WRAP_PAIRS,
+  duplicateLines,
+  handleEnter,
+  handleShiftEnter,
+  isListLine,
+  moveLines,
+  setHeading,
+  shiftLines,
+  toggleTaskAt,
+  toggleTaskLines,
+  type TextEdit,
+} from "../editing";
 
 export type ViewMode = "edit" | "split" | "preview";
 
@@ -12,7 +25,7 @@ const URL_RE = /^(https?:\/\/|mailto:)\S+$/i;
 
 /**
  * 마크다운 편집기 (textarea) + 미리보기.
- * document.execCommand("insertText")로 삽입해서 Ctrl+Z(실행 취소)가 유지되도록 한다.
+ * 모든 수정은 document.execCommand("insertText")로 넣어서 Ctrl+Z(실행 취소)가 유지된다.
  */
 export function Editor({
   ref,
@@ -22,6 +35,7 @@ export function Editor({
   mode,
   onOpenInternal,
   onOpenExternal,
+  onExitEdit,
 }: {
   ref?: Ref<EditorHandle>;
   docPath: string;
@@ -30,8 +44,10 @@ export function Editor({
   mode: ViewMode;
   onOpenInternal: (path: string) => void;
   onOpenExternal: (url: string) => void;
+  onExitEdit: () => void;
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   const deferred = useDeferredValue(value);
   const html = useMemo(() => renderMarkdown(deferred), [deferred]);
 
@@ -43,10 +59,21 @@ export function Editor({
     ta.setSelectionRange(start, end);
     const ok = text.length > 0 && document.execCommand("insertText", false, text);
     if (!ok) {
+      if (start === end && !text) return;
       ta.setRangeText(text, start, end, "end");
       onChange(ta.value);
     }
     if (selStart !== undefined) ta.setSelectionRange(selStart, selEnd ?? selStart);
+  };
+
+  const applyEdit = (ed: TextEdit | null): boolean => {
+    if (!ed) return false;
+    const ta = taRef.current;
+    if (!ta) return false;
+    // 바뀌는 부분이 같으면 커서만 이동
+    if (ta.value.slice(ed.start, ed.end) === ed.text) ta.setSelectionRange(ed.selStart, ed.selEnd);
+    else replaceRange(ed.start, ed.end, ed.text, ed.selStart, ed.selEnd);
+    return true;
   };
 
   const insertText = (text: string) => {
@@ -101,20 +128,65 @@ export function Editor({
     replaceRange(s, ta.selectionEnd, `${needNl}${block}\n`);
   };
 
-  // ── 키보드 단축키 ──────────────────────────────
+  const run = (fn: (v: string, s: number, e: number) => TextEdit | null) => {
+    const ta = taRef.current;
+    if (!ta) return;
+    applyEdit(fn(ta.value, ta.selectionStart, ta.selectionEnd));
+  };
+
+  // ── 키보드 ──────────────────────────────
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 한글 조합 중에는 건드리지 않음
+    const ta = e.currentTarget;
+    const { selectionStart: s, selectionEnd: end, value: v } = ta;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && !e.shiftKey && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === "b") return e.preventDefault(), wrap("**");
-      if (k === "i") return e.preventDefault(), wrap("*");
-      if (k === "k") return e.preventDefault(), insertLink();
+    const k = e.key.toLowerCase();
+    const stop = () => e.preventDefault();
+
+    // Ctrl 조합
+    if (mod && !e.altKey) {
+      if (!e.shiftKey) {
+        if (k === "b") return stop(), wrap("**");
+        if (k === "i") return stop(), wrap("*");
+        if (k === "k") return stop(), insertLink();
+        if (k === "enter") return stop(), run(toggleTaskLines);
+        if (["0", "1", "2", "3"].includes(k)) return stop(), applyEdit(setHeading(v, s, Number(k)));
+      } else {
+        if (k === "d") return stop(), run(duplicateLines);
+        if (k === "x") return stop(), wrap("~~");
+      }
     }
+
+    // Alt+↑/↓ 줄 이동
+    if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      stop();
+      return run((v2, s2, e2) => moveLines(v2, s2, e2, e.key === "ArrowUp" ? -1 : 1));
+    }
+
+    if (e.key === "Enter" && !mod && !e.altKey) {
+      if (e.shiftKey) return stop(), run(handleShiftEnter);
+      const ed = handleEnter(v, s, end);
+      if (ed) {
+        stop();
+        applyEdit(ed);
+      }
+      return;
+    }
+
     if (e.key === "Tab" && !mod) {
-      e.preventDefault();
-      if (e.shiftKey) return;
-      insertText("  ");
+      stop();
+      if (e.shiftKey) return run((v2, s2, e2) => shiftLines(v2, s2, e2, true));
+      // 목록 줄이거나 여러 줄 선택 → 들여쓰기, 그 외에는 공백 2칸
+      if (s !== end || isListLine(v, s)) return run((v2, s2, e2) => shiftLines(v2, s2, e2, false));
+      return insertText("  ");
+    }
+
+    if (e.key === "Escape") return stop(), onExitEdit();
+
+    // 텍스트를 선택한 채로 * ` ~ ( [ " 를 누르면 감싸기
+    if (s !== end && !mod && !e.altKey && WRAP_PAIRS[e.key]) {
+      stop();
+      return wrap(e.key, WRAP_PAIRS[e.key]);
     }
   };
 
@@ -128,9 +200,28 @@ export function Editor({
     replaceRange(ta.selectionStart, ta.selectionEnd, `[${sel}](${text})`);
   };
 
-  // ── 미리보기 링크 클릭 ──────────────────────────────
+  // 분할 보기: 편집기 스크롤에 맞춰 미리보기도 비율대로 스크롤
+  const onSourceScroll = () => {
+    const ta = taRef.current;
+    const pv = previewRef.current;
+    if (!ta || !pv || mode !== "split") return;
+    const ratio = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
+    pv.scrollTop = ratio * (pv.scrollHeight - pv.clientHeight);
+  };
+
+  // ── 미리보기 클릭: 링크 열기 / 체크박스 토글 ──────────────
   const onPreviewClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const a = (e.target as HTMLElement).closest("a");
+    const target = e.target as HTMLElement;
+
+    if (target instanceof HTMLInputElement && target.type === "checkbox") {
+      e.preventDefault();
+      const boxes = Array.from(e.currentTarget.querySelectorAll('input[type="checkbox"]'));
+      const next = toggleTaskAt(value, boxes.indexOf(target));
+      if (next !== null) onChange(next);
+      return;
+    }
+
+    const a = target.closest("a");
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute("href") ?? "";
@@ -151,10 +242,10 @@ export function Editor({
       {mode !== "preview" && (
         <div className="editor-pane">
           <div className="toolbar">
-            <button title="제목 (#)" onClick={() => prefixLines("## ")}>H</button>
+            <button title="제목 (Ctrl+1/2/3)" onClick={() => run((v, s) => setHeading(v, s, 2))}>H</button>
             <button title="굵게 (Ctrl+B)" onClick={() => wrap("**")}><b>B</b></button>
             <button title="기울임 (Ctrl+I)" onClick={() => wrap("*")}><i>I</i></button>
-            <button title="취소선" onClick={() => wrap("~~")}><s>S</s></button>
+            <button title="취소선 (Ctrl+Shift+X)" onClick={() => wrap("~~")}><s>S</s></button>
             <span className="sep" />
             <button title="링크 (Ctrl+K)" onClick={insertLink}>🔗</button>
             <button title="인라인 코드" onClick={() => wrap("`", "`", "code")}>{"</>"}</button>
@@ -162,7 +253,7 @@ export function Editor({
             <span className="sep" />
             <button title="목록" onClick={() => prefixLines("- ")}>•</button>
             <button title="번호 목록" onClick={() => prefixLines("1. ")}>1.</button>
-            <button title="체크리스트" onClick={() => prefixLines("- [ ] ")}>☑</button>
+            <button title="체크리스트 (Ctrl+Enter)" onClick={() => run(toggleTaskLines)}>☑</button>
             <button title="인용" onClick={() => prefixLines("> ")}>❝</button>
             <button title="표" onClick={() => insertBlock("| 항목 | 내용 |\n| --- | --- |\n|  |  |")}>▦</button>
             <button title="구분선" onClick={() => insertBlock("---")}>―</button>
@@ -175,12 +266,13 @@ export function Editor({
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            placeholder="마크다운으로 작성하세요…"
+            onScroll={onSourceScroll}
+            placeholder="마크다운으로 작성하세요…  (Esc: 보기 모드)"
           />
         </div>
       )}
       {mode !== "edit" && (
-        <div className="preview-pane">
+        <div className="preview-pane" ref={previewRef}>
           <article
             className="markdown-body"
             onClick={onPreviewClick}

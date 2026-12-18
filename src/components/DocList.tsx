@@ -26,13 +26,20 @@ export function DocList({
   current,
   onOpen,
   onCreate,
+  onCollapse,
 }: {
   topic: string | null;
   docs: DocMeta[];
   current: string | null;
   onOpen: (doc: DocMeta) => void;
   onCreate: () => void;
+  onCollapse: () => void;
 }) {
+  const collapseBtn = (
+    <button className="ghost icon collapse-btn" onClick={onCollapse} title="탐색 탭 닫기 (Ctrl+\)">
+      «
+    </button>
+  );
   const groups = useMemo(() => {
     const months = new Map<string, Map<string, DocMeta[]>>();
     for (const d of docs) {
@@ -48,6 +55,10 @@ export function DocList({
   if (!topic) {
     return (
       <section className="doclist">
+        <div className="doclist-head">
+          <h2 className="muted">탐색</h2>
+          {collapseBtn}
+        </div>
         <div className="doclist-empty muted">왼쪽에서 주제를 선택하세요</div>
       </section>
     );
@@ -57,9 +68,12 @@ export function DocList({
     <section className="doclist">
       <div className="doclist-head">
         <h2 title={topic}>{topic}</h2>
-        <button className="primary small" onClick={onCreate} title="Ctrl+N">
-          ＋ 새 문서
-        </button>
+        <div className="doclist-head-actions">
+          <button className="primary small" onClick={onCreate} title="Ctrl+N">
+            ＋ 새 문서
+          </button>
+          {collapseBtn}
+        </div>
       </div>
       <div className="doclist-body">
         {[...groups.entries()].map(([month, days]) => (

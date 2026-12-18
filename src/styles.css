@@ -685,3 +685,124 @@ kbd {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
   max-width: 80vw;
 }
+
+/* ── 탐색 탭 접기 ───────────────────────── */
+.app.explorer-closed {
+  grid-template-columns: 230px 1fr;
+}
+.doclist-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+button.icon {
+  padding: 2px 8px;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+button.icon:hover,
+button.icon.pressed {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.collapse-btn {
+  margin-right: -6px;
+}
+.reopen-btn {
+  margin-left: -8px;
+  align-self: flex-start;
+}
+.doc-head {
+  flex-wrap: nowrap;
+}
+.doc-head-title {
+  flex: 1;
+}
+.doc-head.bare {
+  border-bottom: none;
+}
+
+/* ── 보기/편집 전환 ───────────────────────── */
+.edit-btn {
+  padding: 4px 12px;
+}
+.markdown-body input[type="checkbox"] {
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+}
+
+/* ── 햄버거 메뉴 ───────────────────────── */
+.menu {
+  position: relative;
+}
+.menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 200px;
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  z-index: 50;
+}
+.menu-list button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.menu-list button:hover {
+  background: var(--bg-hover);
+}
+.menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+/* ── 단축키 도움말 ───────────────────────── */
+.modal.help {
+  width: min(620px, 92vw);
+  max-height: 76vh;
+  overflow-y: auto;
+}
+.help-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.modal.help h4 {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+.modal.help table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.modal.help td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.modal.help td:first-child {
+  white-space: nowrap;
+  width: 1%;
+}
+.modal.help .modal-backdrop {
+  padding-top: 8vh;
+}
