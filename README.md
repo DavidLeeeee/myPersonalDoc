@@ -103,6 +103,21 @@ npm run tauri build
 - 실행 파일: `src-tauri/target/release/my-personal-doc.exe`
 - 설치 파일: `src-tauri/target/release/bundle/nsis/`, `src-tauri/target/release/bundle/msi/`
 
+## 릴리스 (GitHub에서 exe 받기)
+
+`.github/workflows/release.yml`이 GitHub의 Windows 머신에서 빌드해 **Releases**에 설치 파일을 올립니다.
+버전은 `package.json`의 `version` 하나로 관리합니다 (`tauri.conf.json`이 이를 참조).
+
+```
+npm version patch
+git push --follow-tags
+```
+
+- `npm version patch`: 0.1.0 → 0.1.1 로 올리고 커밋과 `v0.1.1` 태그를 만듦 (`minor`, `major`도 가능)
+- 태그가 push되면 빌드 시작 → 약 10~15분 뒤 저장소의 Releases에 `myPersonalDoc_0.1.1_x64-setup.exe`, `.msi` 등록
+- 버전을 올리지 않고 다시 빌드하려면: GitHub 저장소 > Actions > Release (Windows) > Run workflow
+- 코드 서명을 하지 않았으므로 첫 실행 시 SmartScreen 경고가 나오면 "추가 정보" → "실행"
+
 Rust 로직 테스트:
 
 ```
