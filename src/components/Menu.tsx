@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { MoreHorizontal } from "lucide-react";
 
 export type MenuEntry =
-  | { label: string; onClick: () => void; hint?: string; danger?: boolean }
+  | { label: string; onClick: () => void; icon?: ReactNode; hint?: string; danger?: boolean }
   | "separator";
 
-/** ☰ 버튼 + 드롭다운 메뉴. 바깥 클릭 / Esc로 닫힘 */
-export function Menu({ items, title = "메뉴" }: { items: MenuEntry[]; title?: string }) {
+/** 더보기(⋯) 버튼 + 드롭다운 메뉴. 바깥 클릭 / Esc로 닫힘 */
+export function Menu({ items, title = "더보기" }: { items: MenuEntry[]; title?: string }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -25,24 +26,32 @@ export function Menu({ items, title = "메뉴" }: { items: MenuEntry[]; title?: 
 
   return (
     <div className="menu" ref={boxRef}>
-      <button className={`ghost icon ${open ? "pressed" : ""}`} title={title} onClick={() => setOpen((o) => !o)}>
-        ☰
+      <button
+        className={`icon-btn ${open ? "pressed" : ""}`}
+        title={title}
+        aria-label={title}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <MoreHorizontal size={18} />
       </button>
       {open && (
-        <ul className="menu-list">
+        <ul className="menu-list" role="menu">
           {items.map((it, i) =>
             it === "separator" ? (
-              <li key={i} className="menu-sep" />
+              <li key={i} className="menu-sep" role="separator" />
             ) : (
-              <li key={i}>
+              <li key={i} role="none">
                 <button
+                  role="menuitem"
                   className={it.danger ? "danger" : ""}
                   onClick={() => {
                     setOpen(false);
                     it.onClick();
                   }}
                 >
-                  <span>{it.label}</span>
+                  <span className="menu-icon">{it.icon}</span>
+                  <span className="menu-label">{it.label}</span>
                   {it.hint && <kbd>{it.hint}</kbd>}
                 </button>
               </li>

@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 
 // Tauri 앱 창 안에서만 Rust 명령(invoke)을 쓸 수 있음

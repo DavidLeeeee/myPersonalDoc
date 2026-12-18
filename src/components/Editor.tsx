@@ -1,4 +1,20 @@
 import { useDeferredValue, useImperativeHandle, useMemo, useRef, type Ref } from "react";
+import {
+  Bold,
+  Code,
+  Heading2,
+  Italic,
+  Link2,
+  List,
+  ListChecks,
+  ListOrdered,
+  Minus,
+  Quote,
+  SquareCode,
+  Strikethrough,
+  Table2,
+  type LucideIcon,
+} from "lucide-react";
 import { isExternalUrl, renderMarkdown, resolveLink } from "../markdown";
 import {
   WRAP_PAIRS,
@@ -134,6 +150,24 @@ export function Editor({
     applyEdit(fn(ta.value, ta.selectionStart, ta.selectionEnd));
   };
 
+  const tools: ({ label: string; Icon: LucideIcon; run: () => void } | "|")[] = [
+    { label: "제목 (Ctrl+1/2/3)", Icon: Heading2, run: () => run((v, s) => setHeading(v, s, 2)) },
+    { label: "굵게 (Ctrl+B)", Icon: Bold, run: () => wrap("**") },
+    { label: "기울임 (Ctrl+I)", Icon: Italic, run: () => wrap("*") },
+    { label: "취소선 (Ctrl+Shift+X)", Icon: Strikethrough, run: () => wrap("~~") },
+    "|",
+    { label: "목록", Icon: List, run: () => prefixLines("- ") },
+    { label: "번호 목록", Icon: ListOrdered, run: () => prefixLines("1. ") },
+    { label: "체크리스트 (Ctrl+Enter)", Icon: ListChecks, run: () => run(toggleTaskLines) },
+    { label: "인용", Icon: Quote, run: () => prefixLines("> ") },
+    "|",
+    { label: "링크 (Ctrl+K)", Icon: Link2, run: insertLink },
+    { label: "인라인 코드", Icon: Code, run: () => wrap("`", "`", "code") },
+    { label: "코드 블록", Icon: SquareCode, run: () => insertBlock("```\n코드\n```") },
+    { label: "표", Icon: Table2, run: () => insertBlock("| 항목 | 내용 |\n| --- | --- |\n|  |  |") },
+    { label: "구분선", Icon: Minus, run: () => insertBlock("---") },
+  ];
+
   // ── 키보드 ──────────────────────────────
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 한글 조합 중에는 건드리지 않음
@@ -241,22 +275,16 @@ export function Editor({
     <div className={`editor mode-${mode}`}>
       {mode !== "preview" && (
         <div className="editor-pane">
-          <div className="toolbar">
-            <button title="제목 (Ctrl+1/2/3)" onClick={() => run((v, s) => setHeading(v, s, 2))}>H</button>
-            <button title="굵게 (Ctrl+B)" onClick={() => wrap("**")}><b>B</b></button>
-            <button title="기울임 (Ctrl+I)" onClick={() => wrap("*")}><i>I</i></button>
-            <button title="취소선 (Ctrl+Shift+X)" onClick={() => wrap("~~")}><s>S</s></button>
-            <span className="sep" />
-            <button title="링크 (Ctrl+K)" onClick={insertLink}>🔗</button>
-            <button title="인라인 코드" onClick={() => wrap("`", "`", "code")}>{"</>"}</button>
-            <button title="코드 블록" onClick={() => insertBlock("```\n코드\n```")}>{"{ }"}</button>
-            <span className="sep" />
-            <button title="목록" onClick={() => prefixLines("- ")}>•</button>
-            <button title="번호 목록" onClick={() => prefixLines("1. ")}>1.</button>
-            <button title="체크리스트 (Ctrl+Enter)" onClick={() => run(toggleTaskLines)}>☑</button>
-            <button title="인용" onClick={() => prefixLines("> ")}>❝</button>
-            <button title="표" onClick={() => insertBlock("| 항목 | 내용 |\n| --- | --- |\n|  |  |")}>▦</button>
-            <button title="구분선" onClick={() => insertBlock("---")}>―</button>
+          <div className="toolbar" role="toolbar" aria-label="서식">
+            {tools.map((t, i) =>
+              t === "|" ? (
+                <span key={i} className="sep" />
+              ) : (
+                <button key={t.label} className="tool" title={t.label} aria-label={t.label} onClick={t.run}>
+                  <t.Icon size={16} strokeWidth={1.9} />
+                </button>
+              ),
+            )}
           </div>
           <textarea
             ref={taRef}

@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openDialog, ask } from "@tauri-apps/plugin-dialog";
+import {
+  ChevronRight,
+  Columns2,
+  Eye,
+  FolderOpen,
+  Keyboard,
+  Link2,
+  PanelLeftOpen,
+  PenLine,
+  PencilLine,
+  Trash2,
+} from "lucide-react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 
 import { absPath, api, errMsg, type AppConfig, type DocMeta, type TopicInfo } from "./api";
@@ -10,12 +22,17 @@ import { Editor, type EditorHandle, type ViewMode } from "./components/Editor";
 import { PromptDialog, type PromptRequest } from "./components/PromptDialog";
 import { DocFinder } from "./components/DocFinder";
 import { WelcomeScreen } from "./components/WelcomeScreen";
+import { Resizer } from "./components/Resizer";
+import { dayLabel } from "./components/DocList";
 import { Menu } from "./components/Menu";
 import { HelpDialog } from "./components/HelpDialog";
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
 
 const AUTOSAVE_MS = 800;
+const EXPLORER_DEFAULT = 280;
+const EXPLORER_MIN = 200;
+const EXPLORER_MAX = 560;
 
 // localStorage는 UI 편의(마지막 주제, 보기 모드)에만 사용. 실패해도 무시.
 const store = {
@@ -48,6 +65,10 @@ export default function App() {
   // 기존 문서는 "보기"로 열고, 편집 버튼을 누르면 "분할"로 들어간다
   const [mode, setMode] = useState<ViewMode>("preview");
   const [explorerOpen, setExplorerOpen] = useState(store.get("explorerOpen") !== "0");
+  const [explorerW, setExplorerW] = useState(() => {
+    const n = Number(store.get("explorerWidth"));
+    return n >= EXPLORER_MIN && n <= EXPLORER_MAX ? n : EXPLORER_DEFAULT;
+  });
   const [prompt, setPrompt] = useState<PromptRequest | null>(null);
   const [finder, setFinder] = useState<"search" | "link" | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -134,6 +155,7 @@ export default function App() {
   }, [root, topic]);
 
   useEffect(() => store.set("explorerOpen", explorerOpen ? "1" : "0"), [explorerOpen]);
+  useEffect(() => store.set("explorerWidth", String(explorerW)), [explorerW]);
 
   /** 주제 클릭: 탐색 탭이 닫혀 있으면 자동으로 다시 연다 */
   const selectTopic = (name: string) => {
@@ -385,16 +407,21 @@ export default function App() {
     );
   }
 
-  const saveLabel = { saved: "저장됨", dirty: "수정됨", saving: "저장 중…", error: "저장 실패" }[saveState];
+  const saveLabel = { saved: "저장됨", dirty: "편집 중", saving: "저장 중", error: "저장 안 됨" }[saveState];
 
   const reopenBtn = !explorerOpen && (
-    <button className="ghost icon reopen-btn" onClick={() => setExplorerOpen(true)} title="탐색 탭 열기 (Ctrl+\)">
-      »
+    <button className="icon-btn" onClick={() => setExplorerOpen(true)} title="탐색 탭 열기 (Ctrl+\)" aria-label="탐색 탭 열기">
+      <PanelLeftOpen size={16} />
     </button>
   );
 
+  const editing = mode !== "preview";
+
   return (
-    <div className={`app ${explorerOpen ? "" : "explorer-closed"}`}>
+    <div
+      className={`app ${explorerOpen ? "" : "explorer-closed"}`}
+      style={{ "--explorer-w": `${explorerW}px` } as React.CSSProperties}
+    >
       <Sidebar
         root={root}
         topics={topics}
@@ -414,7 +441,16 @@ export default function App() {
           onOpen={openDoc}
           onCreate={createDoc}
           onCollapse={() => setExplorerOpen(false)}
-        />
+        >
+          <Resizer
+            width={explorerW}
+            min={EXPLORER_MIN}
+            max={EXPLORER_MAX}
+            defaultWidth={EXPLORER_DEFAULT}
+            onChange={setExplorerW}
+            label="탐색 탭 너비"
+          />
+        </DocList>
       )}
 
       <main className="main">
@@ -423,44 +459,59 @@ export default function App() {
             <header className="doc-head">
               {reopenBtn}
               <div className="doc-head-title">
+                <nav className="crumbs" aria-label="문서 위치">
+                  <button className="crumb" onClick={() => selectTopic(doc.topic)}>
+                    {doc.topic}
+                  </button>
+                  <ChevronRight size={13} />
+                  <span>{dayLabel(doc.date)}</span>
+                </nav>
                 <h1 onDoubleClick={renameDoc} title="더블클릭하면 제목 변경">
                   {doc.title}
                 </h1>
-                <span className="doc-path muted" title={doc.path}>
-                  {doc.topic} · {doc.date}
-                </span>
               </div>
               <div className="doc-head-actions">
-                <span className={`save-state ${saveState}`}>{saveLabel}</span>
-                {mode === "preview" ? (
-                  <button className="primary small edit-btn" onClick={startEdit} title="편집 (Ctrl+E)">
-                    ✏️ 편집
+                <span className={`save-state ${saveState}`} role="status">
+                  <span className="dot" />
+                  {saveLabel}
+                </span>
+                <div
+                  className={`mode-toggle ${editing ? "is-edit" : ""}`}
+                  role="radiogroup"
+                  aria-label="보기 / 편집 (Ctrl+E)"
+                  title="보기 / 편집 전환 (Ctrl+E)"
+                >
+                  <span className="thumb" aria-hidden />
+                  <button role="radio" aria-checked={!editing} onClick={() => editing && finishEdit()}>
+                    <Eye size={15} />
+                    보기
                   </button>
-                ) : (
-                  <>
-                    <div className="segmented" title="편집 화면 배치">
-                      <button className={mode === "split" ? "on" : ""} onClick={() => setMode("split")}>
-                        분할
-                      </button>
-                      <button className={mode === "edit" ? "on" : ""} onClick={() => setMode("edit")}>
-                        원문만
-                      </button>
-                    </div>
-                    <button className="primary small" onClick={finishEdit} title="보기로 돌아가기 (Ctrl+E / Esc)">
-                      ✓ 완료
-                    </button>
-                  </>
+                  <button role="radio" aria-checked={editing} onClick={() => !editing && startEdit()}>
+                    <PenLine size={15} />
+                    편집
+                  </button>
+                </div>
+                {editing && (
+                  <button
+                    className={`icon-btn ${mode === "split" ? "pressed" : ""}`}
+                    onClick={() => setMode(mode === "split" ? "edit" : "split")}
+                    title={mode === "split" ? "미리보기 숨기기" : "미리보기 나란히 보기"}
+                    aria-label="미리보기 나란히 보기"
+                    aria-pressed={mode === "split"}
+                  >
+                    <Columns2 size={16} />
+                  </button>
                 )}
                 <Menu
-                  title="문서 메뉴"
+                  title="더보기"
                   items={[
-                    { label: "문서 링크 삽입", onClick: () => setFinder("link") },
-                    { label: "이름 변경", onClick: renameDoc },
-                    { label: "폴더에서 보기", onClick: revealDoc },
+                    { label: "문서 링크 넣기", icon: <Link2 size={15} />, onClick: () => setFinder("link") },
+                    { label: "이름 바꾸기", icon: <PencilLine size={15} />, onClick: renameDoc },
+                    { label: "폴더에서 보기", icon: <FolderOpen size={15} />, onClick: revealDoc },
                     "separator",
-                    { label: "단축키 · 편의 기능", onClick: () => setHelpOpen(true) },
+                    { label: "단축키", icon: <Keyboard size={15} />, onClick: () => setHelpOpen(true) },
                     "separator",
-                    { label: "삭제", onClick: deleteDoc, danger: true },
+                    { label: "삭제", icon: <Trash2 size={15} />, onClick: deleteDoc, danger: true },
                   ]}
                 />
               </div>
@@ -480,14 +531,16 @@ export default function App() {
         ) : (
           <>
             {reopenBtn && <header className="doc-head bare">{reopenBtn}</header>}
-            <div className="main-empty muted">
-              <p>문서를 선택하거나 새로 만드세요.</p>
-              <p className="shortcuts">
-                <kbd>Ctrl+N</kbd> 새 문서 · <kbd>Ctrl+P</kbd> 검색 · <kbd>Ctrl+E</kbd> 편집/보기 ·{" "}
-                <button className="link" onClick={() => setHelpOpen(true)}>
-                  단축키 전체
-                </button>
-              </p>
+            <div className="main-empty">
+              <p className="main-empty-title">문서를 고르거나 새로 만드세요</p>
+              <ul className="shortcut-list">
+                <li><kbd>Ctrl N</kbd> 새 문서</li>
+                <li><kbd>Ctrl P</kbd> 검색</li>
+                <li><kbd>Ctrl E</kbd> 보기 / 편집</li>
+              </ul>
+              <button className="text-btn" onClick={() => setHelpOpen(true)}>
+                단축키 전체 보기
+              </button>
             </div>
           </>
         )}
