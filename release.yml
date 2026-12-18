@@ -1,10 +1,40 @@
-# Windows exe 빌드 → GitHub Releases에 업로드
+# ════════════════════════════════════════════════════════════════
+#  Windows exe 빌드 → GitHub Releases 업로드
+# ════════════════════════════════════════════════════════════════
 #
-# 실행 방법 (둘 중 하나)
-#   1) 버전 태그 push:  npm version patch  →  git push --follow-tags
-#   2) GitHub 저장소 > Actions > "Release (Windows)" > Run workflow
+#  ▶ 배포하는 법 (프로젝트 폴더 터미널에서 두 줄)
 #
-# 릴리스 이름/태그는 package.json 의 version 을 따른다 (예: v0.1.1)
+#      npm version patch
+#      git push --follow-tags
+#
+#    - npm version patch : package.json 버전을 올리고(0.1.0 → 0.1.1)
+#                          커밋 + "v0.1.1" 태그까지 자동으로 만든다
+#    - git push --follow-tags : 커밋과 태그를 함께 올린다 → 이 워크플로 시작
+#
+#  ▶ 어떤 걸 올릴지 (patch / minor / major)
+#
+#      npm version patch   버그 수정, 자잘한 변경        0.1.0 → 0.1.1
+#      npm version minor   새 기능 추가                  0.1.1 → 0.2.0
+#      npm version major   크게 바뀜 / 호환 안 됨         0.2.0 → 1.0.0
+#
+#  ▶ 주의
+#    - npm version 은 커밋 안 된 변경이 있으면 실패한다 → 먼저 git commit
+#    - 버전은 package.json 한 곳에서만 관리 (tauri.conf.json 이 이를 참조)
+#    - 같은 버전 태그를 다시 쓰지 말 것. 다시 배포하려면 버전을 올린다
+#
+#  ▶ 결과 확인
+#    - 진행 상황 : GitHub 저장소 > Actions 탭  (첫 빌드 15~20분, 이후 더 빠름)
+#    - 다운로드  : GitHub 저장소 > Releases > myPersonalDoc_x.y.z_x64-setup.exe
+#    - 처음 실행 시 "Windows의 PC 보호" 경고 → 추가 정보 → 실행 (코드 서명 안 함)
+#
+#  ▶ 버전을 올리지 않고 다시 빌드만 하고 싶을 때
+#    - GitHub 저장소 > Actions > Release (Windows) > Run workflow
+#
+#  ▶ 빌드가 권한 오류로 실패하면
+#    - 저장소 Settings > Actions > General > Workflow permissions
+#      → "Read and write permissions" 선택
+#
+# ════════════════════════════════════════════════════════════════
 
 name: Release (Windows)
 
