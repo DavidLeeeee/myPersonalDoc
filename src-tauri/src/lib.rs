@@ -68,6 +68,8 @@ fn open_workspace(
             return Err(e);
         }
     };
+    // 예전 워크스페이스 단위 즐겨찾기 → 주제별 topic.json 으로 이전 (실패해도 열기는 계속)
+    let _ = ws.migrate_legacy_favorites();
     let topics = ws.list_topics()?;
     *state.root.lock().unwrap() = Some(ws.root().to_path_buf());
     cfg.set_workspace(&path);
@@ -143,6 +145,16 @@ fn delete_document(state: State<'_, AppState>, path: String) -> Result<()> {
 }
 
 #[tauri::command]
+fn list_favorites(state: State<'_, AppState>, topic: String) -> Result<Vec<DocMeta>> {
+    state.workspace()?.list_favorites(&topic)
+}
+
+#[tauri::command]
+fn set_favorite(state: State<'_, AppState>, path: String, on: bool) -> Result<Vec<DocMeta>> {
+    state.workspace()?.set_favorite(&path, on)
+}
+
+#[tauri::command]
 fn search_documents(state: State<'_, AppState>, query: String) -> Result<Vec<SearchHit>> {
     state.workspace()?.search(&query, 200)
 }
@@ -152,6 +164,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            // 자동 업데이트: 시작할 때 프론트엔드(src/updater.ts)가 GitHub Releases 의 latest.json 을 확인
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            Ok(())
+        })
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             get_app_config,
@@ -168,6 +188,8 @@ pub fn run() {
             rename_document,
             delete_document,
             search_documents,
+            list_favorites,
+            set_favorite,
         ])
         .run(tauri::generate_context!())
         .expect("myPersonalDoc 실행 중 오류");

@@ -2,6 +2,23 @@
 #  Windows exe 빌드 → GitHub Releases 업로드
 # ════════════════════════════════════════════════════════════════
 #
+#  ▶ 처음 한 번만: 자동 업데이트용 서명 키 등록 (안 하면 빌드가 실패함)
+#    1) 키 만들기 (내 PC 터미널):
+#         npx tauri signer generate -w ~/.tauri/myPersonalDoc.key
+#       - 비밀번호를 물으면 정해서 입력 (잊지 않게 보관)
+#       - 출력된 "public key" 를 src-tauri/tauri.conf.json 의 plugins.updater.pubkey 에 붙여넣기
+#    2) GitHub 저장소 > Settings > Secrets and variables > Actions > New repository secret
+#         TAURI_SIGNING_PRIVATE_KEY           = ~/.tauri/myPersonalDoc.key 파일 내용 전체
+#         TAURI_SIGNING_PRIVATE_KEY_PASSWORD  = 1)에서 정한 비밀번호
+#    ※ 개인키(.key)를 잃어버리면 이미 설치된 앱이 더 이상 자동 업데이트를 받지 못한다 → 따로 백업
+#    ※ 개인키는 절대 커밋하지 말 것
+#
+#  ▶ 자동 업데이트 동작
+#    - 설치된 앱이 켜질 때 아래 주소를 확인 → 새 버전이 있으면 받아서 설치 후 다시 시작
+#      https://github.com/DavidLeeeee/myPersonalDoc/releases/latest/download/latest.json
+#    - latest.json 과 서명(.sig)은 이 워크플로가 릴리스에 함께 올린다
+#    - 자동 업데이트 기능이 없는 예전 버전(0.1.x)은 새 버전을 한 번 직접 설치해야 한다
+#
 #  ▶ 배포하는 법 (프로젝트 폴더 터미널에서 두 줄)
 #
 #      npm version patch
@@ -78,6 +95,9 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 자동 업데이트용 서명 (설정 방법은 맨 위 주석)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "myPersonalDoc v__VERSION__"
@@ -86,7 +106,10 @@ jobs:
             - **myPersonalDoc_x.y.z_x64-setup.exe** — 설치 프로그램 (권장)
             - **myPersonalDoc_x.y.z_x64_en-US.msi** — MSI 설치 파일
 
-            서명되지 않은 앱이라 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다.
+            이미 설치되어 있다면 앱을 켤 때 자동으로 업데이트됩니다.
+
+            코드 서명을 하지 않은 앱이라 처음 설치할 때 Windows SmartScreen 경고가 나올 수 있습니다.
             "추가 정보" → "실행"을 누르면 됩니다.
           releaseDraft: false
+          includeUpdaterJson: true
           prerelease: false

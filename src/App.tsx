@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   PenLine,
   PencilLine,
+  Star,
   Trash2,
 } from "lucide-react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -25,6 +26,7 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { Resizer } from "./components/Resizer";
 import { dayLabel } from "./components/DocList";
 import { Menu } from "./components/Menu";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { HelpDialog } from "./components/HelpDialog";
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
@@ -65,6 +67,9 @@ export default function App() {
   // 기존 문서는 "보기"로 열고, 편집 버튼을 누르면 "분할"로 들어간다
   const [mode, setMode] = useState<ViewMode>("preview");
   const [explorerOpen, setExplorerOpen] = useState(store.get("explorerOpen") !== "0");
+  const [favorites, setFavorites] = useState<DocMeta[]>([]);
+  /** 접어 둔 묶음 (즐겨찾기 바, 주제별 월). 워크스페이스마다 기억 */
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [explorerW, setExplorerW] = useState(() => {
     const n = Number(store.get("explorerWidth"));
     return n >= EXPLORER_MIN && n <= EXPLORER_MAX ? n : EXPLORER_DEFAULT;
@@ -150,6 +155,42 @@ export default function App() {
     if (root) void refreshDocs();
   }, [root, refreshDocs]);
 
+  /** 현재 주제의 즐겨찾기 */
+  const refreshFavorites = useCallback(async () => {
+    if (!topic) return setFavorites([]);
+    try {
+      setFavorites(await api.listFavorites(topic));
+    } catch (e) {
+      showToast(errMsg(e));
+    }
+  }, [topic, showToast]);
+
+  useEffect(() => {
+    if (root) void refreshFavorites();
+  }, [root, refreshFavorites]);
+
+  const toggleGroup = (key: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      if (root) store.set(`collapsed:${root}`, JSON.stringify([...next]));
+      return next;
+    });
+  };
+
+  const isFavorite = !!doc && favorites.some((f) => f.path === doc.path);
+
+  const toggleFavorite = async () => {
+    if (!doc) return;
+    try {
+      const list = await api.setFavorite(doc.path, !isFavorite);
+      if (doc.topic === topic) setFavorites(list);
+    } catch (e) {
+      showToast(errMsg(e));
+    }
+  };
+
   useEffect(() => {
     if (root && topic) store.set(`lastTopic:${root}`, topic);
   }, [root, topic]);
@@ -188,6 +229,11 @@ export default function App() {
         clearDoc();
         setRoot(info.root);
         setTopics(info.topics);
+        try {
+          setCollapsed(new Set(JSON.parse(store.get(`collapsed:${info.root}`) ?? "[]")));
+        } catch {
+          setCollapsed(new Set());
+        }
         const last = store.get(`lastTopic:${info.root}`);
         const keep = info.topics.find((t) => t.name === last) ?? info.topics[0];
         setTopic(keep ? keep.name : null);
@@ -212,6 +258,7 @@ export default function App() {
     setRoot(null);
     setTopics([]);
     setTopic(null);
+    setFavorites([]);
     setConfig(await api.getAppConfig());
   };
 
@@ -289,7 +336,7 @@ export default function App() {
           setDoc({ ...d, topic: t.name, path: t.name + d.path.slice(oldName.length) });
         }
         if (topic === oldName) setTopic(t.name);
-        await refreshTopics();
+        await Promise.all([refreshTopics(), refreshFavorites()]);
       },
     });
 
@@ -325,7 +372,7 @@ export default function App() {
         if (contentRef.current.startsWith(heading)) {
           setContent(`# ${meta.title}\n` + contentRef.current.slice(heading.length));
         }
-        await refreshDocs();
+        await Promise.all([refreshDocs(), refreshFavorites()]);
       },
     });
   };
@@ -342,7 +389,7 @@ export default function App() {
     try {
       await api.deleteDocument(doc.path);
       clearDoc();
-      await Promise.all([refreshDocs(), refreshTopics()]);
+      await Promise.all([refreshDocs(), refreshTopics(), refreshFavorites()]);
     } catch (e) {
       showToast(errMsg(e));
     }
@@ -402,6 +449,7 @@ export default function App() {
     return (
       <>
         <WelcomeScreen recent={config.recent} onChoose={chooseFolder} onOpenRecent={openWorkspace} />
+        <UpdateBanner beforeInstall={flush} />
         {toast && <div className="toast">{toast}</div>}
       </>
     );
@@ -437,6 +485,9 @@ export default function App() {
         <DocList
           topic={topic}
           docs={docs}
+          favorites={favorites}
+          collapsed={collapsed}
+          onToggleGroup={toggleGroup}
           current={doc?.path ?? null}
           onOpen={openDoc}
           onCreate={createDoc}
@@ -466,9 +517,20 @@ export default function App() {
                   <ChevronRight size={13} />
                   <span>{dayLabel(doc.date)}</span>
                 </nav>
-                <h1 onDoubleClick={renameDoc} title="더블클릭하면 제목 변경">
-                  {doc.title}
-                </h1>
+                <div className="title-row">
+                  <h1 onDoubleClick={renameDoc} title="더블클릭하면 제목 변경">
+                    {doc.title}
+                  </h1>
+                  <button
+                    className={`icon-btn sm star-btn ${isFavorite ? "on" : ""}`}
+                    onClick={toggleFavorite}
+                    title={isFavorite ? "즐겨찾기 해제" : "즐겨찾기에 고정"}
+                    aria-label={isFavorite ? "즐겨찾기 해제" : "즐겨찾기에 고정"}
+                    aria-pressed={isFavorite}
+                  >
+                    <Star size={16} fill={isFavorite ? "currentColor" : "none"} />
+                  </button>
+                </div>
               </div>
               <div className="doc-head-actions">
                 <span className={`save-state ${saveState}`} role="status">
@@ -506,6 +568,11 @@ export default function App() {
                   title="더보기"
                   items={[
                     { label: "문서 링크 넣기", icon: <Link2 size={15} />, onClick: () => setFinder("link") },
+                    {
+                      label: isFavorite ? "즐겨찾기 해제" : "즐겨찾기에 고정",
+                      icon: <Star size={15} />,
+                      onClick: toggleFavorite,
+                    },
                     { label: "이름 바꾸기", icon: <PencilLine size={15} />, onClick: renameDoc },
                     { label: "폴더에서 보기", icon: <FolderOpen size={15} />, onClick: revealDoc },
                     "separator",
@@ -565,6 +632,7 @@ export default function App() {
         />
       )}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      <UpdateBanner beforeInstall={flush} />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

@@ -55,6 +55,9 @@ export const api = {
     invoke<DocMeta>("rename_document", { path, title }),
   deleteDocument: (path: string) => invoke<void>("delete_document", { path }),
   searchDocuments: (query: string) => invoke<SearchHit[]>("search_documents", { query }),
+  /** 주제별 즐겨찾기 ([주제]/.mypersonaldoc/topic.json 의 favorites) */
+  listFavorites: (topic: string) => invoke<DocMeta[]>("list_favorites", { topic }),
+  setFavorite: (path: string, on: boolean) => invoke<DocMeta[]>("set_favorite", { path, on }),
 };
 
 /** invoke 오류(Rust에서 문자열로 직렬화됨)를 메시지로 변환 */

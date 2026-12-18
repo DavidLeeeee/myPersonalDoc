@@ -35,6 +35,18 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM0N0Y5M0U5QzJBNDQ0OTUKUldTVlJLVEM2Wk4vTkxrWjB0NnJqak1HajFzOUU5WkNyV2VQTTdUZTNudmlSSDM3NHNXNncrZ3MK",
+      "endpoints": [
+        "https://github.com/DavidLeeeee/myPersonalDoc/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
