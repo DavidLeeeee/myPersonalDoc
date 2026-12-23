@@ -92,6 +92,9 @@
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+Shift+X` / `Ctrl+K` | 굵게 / 기울임 / 취소선 / 링크 |
 | 선택 후 `*` `` ` `` `~` `(` `[` `"` | 선택한 글자 감싸기 |
 | 선택 후 URL 붙여넣기 | `[선택한 글자](URL)` 링크로 변환 |
+| 형광펜 버튼 → 드래그 | 원문·미리보기 어디서든 드래그한 곳을 노란색으로 칠하기 (`==텍스트==`), 칠한 곳을 다시 드래그하면 지우기, `Esc`로 펜 끄기 |
+| `Ctrl+Shift+H` | 선택한 글자 칠하기 / 지우기 |
+| `Ctrl+Z` / `Ctrl+Y` | 되돌리기 / 다시 하기 (드래그·서식 한 번 = 한 단계, 연속 입력은 묶음, 미리보기에 초점이 있어도 동작) |
 | 보기 모드에서 체크박스 클릭 | 원문의 `[ ]` ↔ `[x]` 바로 변경 (자동 저장) |
 
 편의 기능 로직은 `src/editing.ts`(순수 함수)에 있고 `npm test`로 테스트할 수 있습니다.
@@ -163,11 +166,12 @@ src/                         프론트엔드 (React + TypeScript)
 ├─ App.tsx                   전체 상태, 자동 저장, 단축키
 ├─ api.ts                    Rust 명령 호출 래퍼 + 타입
 ├─ markdown.ts               marked + DOMPurify 렌더링, 상대 링크 계산
-├─ editing.ts                Enter/Tab/줄 이동 등 입력 편의 기능 (+ editing.test.ts)
+├─ editing.ts                Enter/Tab/줄 이동·형광펜 등 입력 편의 기능 (+ editing.test.ts)
+├─ cmHighlight.ts            원문 편집기에서 ==텍스트== 를 하이라이트로 표시 (커서가 닿으면 == 드러남)
 └─ components/
    ├─ Sidebar.tsx            워크스페이스 / 주제 목록
    ├─ DocList.tsx            월 → 날짜 → 문서 목록
-   ├─ Editor.tsx             편집기 + 툴바 + 미리보기 + 링크/체크박스 클릭 처리
+   ├─ Editor.tsx             원문 편집기(CodeMirror 6) + 툴바 + 미리보기 + 링크/체크박스 클릭 처리
    ├─ Menu.tsx               ⋯ 더보기 메뉴
    ├─ Resizer.tsx            탐색 탭 너비 조절 핸들
    ├─ HelpDialog.tsx         단축키 도움말

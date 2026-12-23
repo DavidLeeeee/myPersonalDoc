@@ -292,3 +292,122 @@ export const WRAP_PAIRS: Record<string, string> = {
   "(": ")",
   "[": "]",
 };
+
+// ───────────────────────── 형광펜 (==텍스트==) ─────────────────────────
+
+/** 하이라이트 문법: ==텍스트==  (한 줄 안, 앞뒤 공백 없이). markdown.ts 의 렌더링 규칙과 같다 */
+export const MARK_RE = /==(?=[^\s=])([^\n]*?[^\s=])==(?!=)/g;
+
+/** 줄 앞의 마크다운 기호 (인용, 제목, 목록, 번호, 체크박스) — 칠하지 않는 부분 */
+const LINE_PREFIX_RE = /^\s*(?:>\s?)*\s*(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?/;
+
+/** 줄을 "칠해진 글자 표시"가 붙은 순수 글자 배열로 바꾼다 */
+function parseMarks(line: string) {
+  const chars: string[] = [];
+  const on: boolean[] = [];
+  // 원문 위치 → 순수 글자 위치 (마커 안쪽 위치는 가까운 글자로)
+  const map: number[] = new Array(line.length + 1);
+  let last = 0;
+  const push = (from: number, to: number, flag: boolean) => {
+    for (let i = from; i < to; i++) {
+      map[i] = chars.length;
+      chars.push(line[i]);
+      on.push(flag);
+    }
+  };
+  for (const m of line.matchAll(MARK_RE)) {
+    const start = m.index!;
+    push(last, start, false);
+    map[start] = map[start + 1] = chars.length; // 여는 ==
+    push(start + 2, start + 2 + m[1].length, true);
+    const close = start + 2 + m[1].length;
+    map[close] = map[close + 1] = chars.length; // 닫는 ==
+    last = close + 2;
+  }
+  push(last, line.length, false);
+  map[line.length] = chars.length;
+  return { chars, on, map };
+}
+
+/** 표시에 따라 ==…== 를 다시 붙인다. 칠한 구간 양 끝의 공백은 바깥으로 뺀다 */
+function buildMarks(chars: string[], on: boolean[]): string {
+  const flags = on.slice();
+  // 공백만 칠해진 가장자리는 해제
+  for (let i = 0; i < chars.length; i++) {
+    if (!flags[i]) continue;
+    let j = i;
+    while (j < chars.length && flags[j]) j++;
+    let a = i;
+    let b = j;
+    while (a < b && /\s/.test(chars[a])) flags[a++] = false;
+    while (b > a && /\s/.test(chars[b - 1])) flags[--b] = false;
+    i = j;
+  }
+  let out = "";
+  for (let i = 0; i < chars.length; i++) {
+    if (flags[i] && (i === 0 || !flags[i - 1])) out += "==";
+    out += chars[i];
+    if (flags[i] && (i === chars.length - 1 || !flags[i + 1])) out += "==";
+  }
+  return out;
+}
+
+/**
+ * 형광펜: 선택 영역을 칠한다. 이미 전부 칠해진 곳이면 지운다(지우개).
+ * - 기존 하이라이트와 겹치면 하나로 합친다
+ * - 여러 줄이면 줄마다 따로 칠한다 (목록·제목 기호, 코드 블록, 표 구분선은 건너뜀)
+ * 바뀐 것이 없으면 null
+ */
+export function toggleHighlight(v: string, s: number, e: number): TextEdit | null {
+  if (s > e) [s, e] = [e, s];
+  if (s === e) return null;
+  const first = lineAt(v, s);
+  const last = lineAt(v, Math.max(s, e - (v[e - 1] === "\n" ? 1 : 0)));
+  const block = v.slice(first.start, last.end);
+  const lines = block.split("\n");
+
+  // 1단계: 줄마다 선택 구간 계산 + 전부 칠해져 있는지 확인
+  type Seg = { idx: number; pa: number; pb: number; parsed: ReturnType<typeof parseMarks> };
+  const segs: Seg[] = [];
+  let offset = first.start;
+  let fence = inCodeFence(v, first.start);
+  lines.forEach((line, idx) => {
+    const lineStart = offset;
+    offset += line.length + 1;
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence;
+      return;
+    }
+    if (fence) return;
+    if (/^\s*\|?\s*:?-{3,}/.test(line) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return; // 표 구분선·가로줄
+    const prefix = LINE_PREFIX_RE.exec(line)![0].length;
+    let a = Math.max(s - lineStart, prefix);
+    let b = Math.min(e - lineStart, line.length);
+    if (a >= b) return;
+    const sel = line.slice(a, b);
+    if (line.trimStart().startsWith("|") && sel.includes("|")) return; // 표의 칸 경계를 넘는 선택
+    const parsed = parseMarks(line);
+    const pa = parsed.map[a];
+    const pb = parsed.map[b];
+    if (pa >= pb) return;
+    segs.push({ idx, pa, pb, parsed });
+  });
+  if (segs.length === 0) return null;
+
+  // 공백을 뺀 선택 글자가 전부 칠해져 있으면 지우개, 아니면 칠하기
+  const erase = segs.every(({ pa, pb, parsed }) => {
+    for (let i = pa; i < pb; i++) if (!/\s/.test(parsed.chars[i]) && !parsed.on[i]) return false;
+    return true;
+  });
+
+  // 2단계: 표시를 바꾸고 줄을 다시 만든다
+  const out = lines.slice();
+  for (const { idx, pa, pb, parsed } of segs) {
+    for (let i = pa; i < pb; i++) parsed.on[i] = !erase;
+    out[idx] = buildMarks(parsed.chars, parsed.on);
+  }
+  const text = out.join("\n");
+  if (text === block) return null;
+  const end = first.start + text.length;
+  return { start: first.start, end: last.end, text, selStart: end, selEnd: end };
+}

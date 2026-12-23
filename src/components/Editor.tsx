@@ -1,8 +1,12 @@
-import { useDeferredValue, useImperativeHandle, useMemo, useRef, type Ref } from "react";
+import { useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { EditorView, keymap, placeholder, type KeyBinding } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, isolateHistory, redo, undo } from "@codemirror/commands";
 import {
   Bold,
   Code,
   Heading2,
+  Highlighter,
   Italic,
   Link2,
   List,
@@ -16,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { isExternalUrl, renderMarkdown, resolveLink } from "../markdown";
+import { highlightMarks } from "../cmHighlight";
 import {
   WRAP_PAIRS,
   duplicateLines,
@@ -25,6 +30,7 @@ import {
   moveLines,
   setHeading,
   shiftLines,
+  toggleHighlight,
   toggleTaskAt,
   toggleTaskLines,
   type TextEdit,
@@ -40,8 +46,113 @@ export interface EditorHandle {
 const URL_RE = /^(https?:\/\/|mailto:)\S+$/i;
 
 /**
- * 마크다운 편집기 (textarea) + 미리보기.
- * 모든 수정은 document.execCommand("insertText")로 넣어서 Ctrl+Z(실행 취소)가 유지된다.
+ * 미리보기의 한 지점(드래그 시작/끝)을 원문 위치로 바꾼다.
+ * 글자마다 붙은 data-o(원문 시작 위치)를 쓰고, 코드처럼 위치가 없는 곳이면
+ * 시작은 다음 글자, 끝은 이전 글자 쪽으로 붙인다.
+ */
+function previewPointToSource(root: HTMLElement, node: Node, offset: number, side: "start" | "end"): number | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const span = node.parentElement?.closest<HTMLElement>("[data-o]");
+    if (span && root.contains(span)) return Number(span.dataset.o) + offset;
+  }
+  const point = document.createRange();
+  point.setStart(node, offset);
+  const spans = Array.from(root.querySelectorAll<HTMLElement>("[data-o]"));
+  if (side === "start") {
+    const next = spans.find((sp) => point.comparePoint(sp, 0) >= 0);
+    return next ? Number(next.dataset.o) : null;
+  }
+  const prev = spans.filter((sp) => point.comparePoint(sp, sp.childNodes.length) <= 0).pop();
+  return prev ? Number(prev.dataset.o) + (prev.textContent ?? "").length : null;
+}
+
+// ───────────────────────── CodeMirror 편집 도우미 ─────────────────────────
+
+/** TextEdit 을 편집기에 적용 (실행 취소 한 단계) */
+function apply(view: EditorView, ed: TextEdit | null, userEvent = "input.format"): boolean {
+  if (!ed) return false;
+  const doc = view.state.doc;
+  const same = doc.sliceString(ed.start, ed.end) === ed.text;
+  view.dispatch({
+    changes: same ? undefined : { from: ed.start, to: ed.end, insert: ed.text },
+    selection: EditorSelection.single(ed.selStart, ed.selEnd),
+    userEvent,
+    scrollIntoView: true,
+    annotations: isolateHistory.of("full"), // 한 동작 = 실행 취소 한 단계
+  });
+  return true;
+}
+
+/** 순수 함수(editing.ts)를 현재 문서/선택에 실행 */
+function runOn(view: EditorView, fn: (v: string, s: number, e: number) => TextEdit | null): boolean {
+  const { from, to } = view.state.selection.main;
+  return apply(view, fn(view.state.doc.toString(), from, to));
+}
+
+function wrapSel(view: EditorView, before: string, after = before, placeholderText = "텍스트") {
+  const { from, to } = view.state.selection.main;
+  const sel = view.state.sliceDoc(from, to) || placeholderText;
+  view.dispatch({
+    changes: { from, to, insert: before + sel + after },
+    selection: EditorSelection.single(from + before.length, from + before.length + sel.length),
+    userEvent: "input.format",
+  });
+  view.focus();
+}
+
+function prefixLines(view: EditorView, prefix: string) {
+  const { state } = view;
+  const { from, to } = state.selection.main;
+  const start = state.doc.lineAt(from).from;
+  const end = state.doc.lineAt(to).to;
+  const lines = state.sliceDoc(start, end).split("\n");
+  const allHave = lines.every((l) => l.startsWith(prefix));
+  const next = lines.map((l) => (allHave ? l.slice(prefix.length) : prefix + l)).join("\n");
+  view.dispatch({
+    changes: { from: start, to: end, insert: next },
+    selection: EditorSelection.single(start, start + next.length),
+    userEvent: "input.format",
+  });
+  view.focus();
+}
+
+function insertLink(view: EditorView) {
+  const { from, to } = view.state.selection.main;
+  const sel = view.state.sliceDoc(from, to);
+  if (URL_RE.test(sel)) {
+    view.dispatch({
+      changes: { from, to, insert: `[링크 텍스트](${sel})` },
+      selection: EditorSelection.single(from + 1, from + 7),
+      userEvent: "input.format",
+    });
+  } else {
+    const label = sel || "링크 텍스트";
+    const urlStart = from + label.length + 3;
+    view.dispatch({
+      changes: { from, to, insert: `[${label}](https://)` },
+      selection: EditorSelection.single(urlStart, urlStart + 8),
+      userEvent: "input.format",
+    });
+  }
+  view.focus();
+}
+
+function insertBlock(view: EditorView, block: string) {
+  const { from, to } = view.state.selection.main;
+  const needNl = from > 0 && view.state.sliceDoc(from - 1, from) !== "\n" ? "\n" : "";
+  const text = `${needNl}${block}\n`;
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: EditorSelection.cursor(from + text.length),
+    userEvent: "input.format",
+  });
+  view.focus();
+}
+
+/**
+ * 마크다운 편집기 (CodeMirror 6) + 미리보기.
+ * - 실행 취소는 CodeMirror 기록 사용 (드래그·서식 한 번 = 한 단계, 연속 입력은 묶음)
+ * - 보기 모드로 바꿔도 편집 상태(실행 취소 기록 포함)를 보관했다가 다시 붙인다
  */
 export function Editor({
   ref,
@@ -62,196 +173,256 @@ export function Editor({
   onOpenExternal: (url: string) => void;
   onExitEdit: () => void;
 }) {
-  const taRef = useRef<HTMLTextAreaElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  /** 보기 모드로 편집기를 내릴 때 보관하는 상태 (실행 취소 기록 포함) */
+  const savedState = useRef<EditorState | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const deferred = useDeferredValue(value);
   const html = useMemo(() => renderMarkdown(deferred), [deferred]);
 
-  // ── 텍스트 조작 도우미 ──────────────────────────────
-  const replaceRange = (start: number, end: number, text: string, selStart?: number, selEnd?: number) => {
-    const ta = taRef.current;
-    if (!ta) return;
-    ta.focus();
-    ta.setSelectionRange(start, end);
-    const ok = text.length > 0 && document.execCommand("insertText", false, text);
-    if (!ok) {
-      if (start === end && !text) return;
-      ta.setRangeText(text, start, end, "end");
-      onChange(ta.value);
+  /** 형광펜 모드: 켜져 있으면 드래그한 곳마다 ==칠하기== (이미 칠한 곳은 지우기) */
+  const [pen, setPen] = useState(false);
+  const penActive = pen && mode !== "preview";
+  /** 미리보기에서 칠할 때 편집기 스크롤 동기화가 미리보기를 움직이지 않도록 */
+  const holdPreviewScroll = useRef(false);
+
+  // CodeMirror 확장은 한 번만 만들고, 바뀌는 값은 ref 로 읽는다
+  const live = useRef({ onChange, onExitEdit, pen, penActive, mode, setPen });
+  /** 편집기가 방금 내보낸 내용들 — React 가 늦게 따라와도 이전 값으로 되돌리지 않도록 */
+  const emitted = useRef<string[]>([]);
+  live.current = { onChange, onExitEdit, pen, penActive, mode, setPen };
+
+  const extensions = useMemo<Extension[]>(() => {
+    const keys: KeyBinding[] = [
+      { key: "Enter", run: (v) => runOn(v, handleEnter) },
+      { key: "Shift-Enter", run: (v) => runOn(v, handleShiftEnter) },
+      {
+        key: "Tab",
+        run: (v) => {
+          const { from, to } = v.state.selection.main;
+          const doc = v.state.doc.toString();
+          if (from !== to || isListLine(doc, from)) return runOn(v, (d, s, e) => shiftLines(d, s, e, false));
+          v.dispatch(v.state.replaceSelection("  "), { userEvent: "input" });
+          return true;
+        },
+        shift: (v) => (runOn(v, (d, s, e) => shiftLines(d, s, e, true)), true),
+      },
+      { key: "Mod-b", run: (v) => (wrapSel(v, "**"), true) },
+      { key: "Mod-i", run: (v) => (wrapSel(v, "*"), true) },
+      { key: "Mod-k", run: (v) => (insertLink(v), true) },
+      { key: "Mod-Enter", run: (v) => runOn(v, toggleTaskLines) },
+      { key: "Mod-0", run: (v) => runOn(v, (d, s) => setHeading(d, s, 0)) },
+      { key: "Mod-1", run: (v) => runOn(v, (d, s) => setHeading(d, s, 1)) },
+      { key: "Mod-2", run: (v) => runOn(v, (d, s) => setHeading(d, s, 2)) },
+      { key: "Mod-3", run: (v) => runOn(v, (d, s) => setHeading(d, s, 3)) },
+      { key: "Mod-Shift-d", run: (v) => runOn(v, duplicateLines) },
+      { key: "Mod-Shift-x", run: (v) => (wrapSel(v, "~~"), true) },
+      { key: "Mod-Shift-h", run: (v) => (runOn(v, toggleHighlight), true) },
+      { key: "Alt-ArrowUp", run: (v) => runOn(v, (d, s, e) => moveLines(d, s, e, -1)) },
+      { key: "Alt-ArrowDown", run: (v) => runOn(v, (d, s, e) => moveLines(d, s, e, 1)) },
+      {
+        key: "Escape",
+        run: () => {
+          if (live.current.pen) live.current.setPen(false);
+          else live.current.onExitEdit();
+          return true;
+        },
+      },
+    ];
+
+    return [
+      history(),
+      keymap.of([...keys, ...historyKeymap, ...defaultKeymap]),
+      EditorView.lineWrapping,
+      EditorView.theme({
+        "&": { height: "100%", backgroundColor: "var(--paper)", color: "var(--ink-2)" },
+        "&.cm-focused": { outline: "none" },
+        ".cm-scroller": { fontFamily: "var(--mono)", fontSize: "13.5px", lineHeight: "1.8" },
+        ".cm-content": { padding: "24px 0 40vh", caretColor: "var(--accent)" },
+        ".cm-line": { padding: "0 28px" },
+        ".cm-placeholder": { color: "var(--faint)" },
+        ".cm-hl": { backgroundColor: "var(--mark)", borderRadius: "3px" },
+        ".cm-hl-marker": { color: "var(--faint)", backgroundColor: "var(--mark)" },
+      }),
+      EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
+      placeholder("마크다운으로 작성하세요…  (Esc: 보기 모드)"),
+      highlightMarks,
+      // 텍스트를 선택한 채로 * ` ~ ( [ " 를 누르면 선택 영역을 감싸기
+      EditorView.inputHandler.of((view, from, to, text) => {
+        if (from === to || !WRAP_PAIRS[text]) return false;
+        wrapSel(view, text, WRAP_PAIRS[text]);
+        return true;
+      }),
+      EditorView.domEventHandlers({
+        // 텍스트를 선택한 상태에서 URL을 붙여넣으면 [선택](URL) 링크로
+        paste(e, view) {
+          const text = e.clipboardData?.getData("text/plain").trim() ?? "";
+          const { from, to } = view.state.selection.main;
+          if (from === to || !URL_RE.test(text)) return false;
+          e.preventDefault();
+          const sel = view.state.sliceDoc(from, to);
+          view.dispatch({ changes: { from, to, insert: `[${sel}](${text})` }, userEvent: "input.paste" });
+          return true;
+        },
+        // 형광펜: 원문에서 드래그를 끝내면 칠하기
+        mouseup(_e, view) {
+          if (!live.current.penActive) return false;
+          // 선택이 확정된 뒤에 처리
+          window.setTimeout(() => {
+            const { from, to } = view.state.selection.main;
+            if (from !== to) apply(view, toggleHighlight(view.state.doc.toString(), from, to), "input.highlight");
+          }, 0);
+          return false;
+        },
+        // 분할 보기: 편집기 스크롤에 맞춰 미리보기도 비율대로
+        scroll(_e, view) {
+          const pv = previewRef.current;
+          if (!pv || live.current.mode !== "split" || holdPreviewScroll.current) return false;
+          const sd = view.scrollDOM;
+          const ratio = sd.scrollTop / Math.max(1, sd.scrollHeight - sd.clientHeight);
+          pv.scrollTop = ratio * (pv.scrollHeight - pv.clientHeight);
+          return false;
+        },
+      }),
+      EditorView.updateListener.of((u) => {
+        if (!u.docChanged) return;
+        const doc = u.state.doc.toString();
+        emitted.current.push(doc);
+        if (emitted.current.length > 50) emitted.current.shift();
+        live.current.onChange(doc);
+      }),
+    ];
+  }, []);
+
+  // 편집 화면이 보일 때 CodeMirror 를 붙이고, 숨길 때 상태를 보관
+  const editorVisible = mode !== "preview";
+  useEffect(() => {
+    if (!editorVisible || !hostRef.current) return;
+    const state = savedState.current ?? EditorState.create({ doc: value, extensions });
+    const view = new EditorView({ state, parent: hostRef.current });
+    viewRef.current = view;
+    // 보기 모드에 있는 동안 바뀐 내용(체크박스 등)이 있으면 맞춘다
+    if (view.state.doc.toString() !== value) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
     }
-    if (selStart !== undefined) ta.setSelectionRange(selStart, selEnd ?? selStart);
+    return () => {
+      savedState.current = view.state;
+      view.destroy();
+      viewRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorVisible, extensions]);
+
+  // 바깥에서 내용이 바뀐 경우(예: 이름 변경 시 첫 줄 제목) 편집기에도 반영
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const cur = view.state.doc.toString();
+    if (cur === value || emitted.current.includes(value)) return;
+    view.dispatch({ changes: { from: 0, to: cur.length, insert: value } });
+  }, [value]);
+
+  useImperativeHandle(ref, () => ({
+    insertText: (text: string) => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch(view.state.replaceSelection(text), { userEvent: "input", scrollIntoView: true });
+      view.focus();
+    },
+    focus: () => viewRef.current?.focus(),
+  }));
+
+  // 미리보기에 초점이 있어도 Ctrl+Z / Ctrl+Y 가 편집기 기록으로 동작하도록
+  useEffect(() => {
+    if (!editorVisible) return;
+    const onKey = (e: KeyboardEvent) => {
+      const view = viewRef.current;
+      const t = e.target as HTMLElement | null;
+      if (!view || (t && (view.dom.contains(t) || t.tagName === "INPUT" || t.tagName === "TEXTAREA"))) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo(view);
+      } else if (k === "y" || (k === "z" && e.shiftKey)) {
+        e.preventDefault();
+        redo(view);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editorVisible]);
+
+  const withView = (fn: (v: EditorView) => unknown) => () => {
+    const v = viewRef.current;
+    if (v) fn(v);
   };
 
-  const applyEdit = (ed: TextEdit | null): boolean => {
-    if (!ed) return false;
-    const ta = taRef.current;
-    if (!ta) return false;
-    // 바뀌는 부분이 같으면 커서만 이동
-    if (ta.value.slice(ed.start, ed.end) === ed.text) ta.setSelectionRange(ed.selStart, ed.selEnd);
-    else replaceRange(ed.start, ed.end, ed.text, ed.selStart, ed.selEnd);
-    return true;
-  };
-
-  const insertText = (text: string) => {
-    const ta = taRef.current;
-    if (!ta) return;
-    replaceRange(ta.selectionStart, ta.selectionEnd, text);
-  };
-
-  useImperativeHandle(ref, () => ({ insertText, focus: () => taRef.current?.focus() }));
-
-  const wrap = (before: string, after = before, placeholder = "텍스트") => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const { selectionStart: s, selectionEnd: e } = ta;
-    const sel = ta.value.slice(s, e) || placeholder;
-    replaceRange(s, e, before + sel + after, s + before.length, s + before.length + sel.length);
-  };
-
-  const prefixLines = (prefix: string) => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const v = ta.value;
-    const start = v.lastIndexOf("\n", ta.selectionStart - 1) + 1;
-    let end = v.indexOf("\n", ta.selectionEnd);
-    if (end === -1) end = v.length;
-    const lines = v.slice(start, end).split("\n");
-    const allHave = lines.every((l) => l.startsWith(prefix));
-    const next = lines.map((l) => (allHave ? l.slice(prefix.length) : prefix + l)).join("\n");
-    replaceRange(start, end, next, start, start + next.length);
-  };
-
-  const insertLink = () => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const { selectionStart: s, selectionEnd: e } = ta;
-    const sel = ta.value.slice(s, e);
-    if (URL_RE.test(sel)) {
-      replaceRange(s, e, `[링크 텍스트](${sel})`, s + 1, s + 7);
-    } else {
-      const label = sel || "링크 텍스트";
-      const text = `[${label}](https://)`;
-      const urlStart = s + label.length + 3;
-      replaceRange(s, e, text, urlStart, urlStart + 8);
-    }
-  };
-
-  const insertBlock = (block: string) => {
-    const ta = taRef.current;
-    if (!ta) return;
-    const s = ta.selectionStart;
-    const needNl = s > 0 && ta.value[s - 1] !== "\n" ? "\n" : "";
-    replaceRange(s, ta.selectionEnd, `${needNl}${block}\n`);
-  };
-
-  const run = (fn: (v: string, s: number, e: number) => TextEdit | null) => {
-    const ta = taRef.current;
-    if (!ta) return;
-    applyEdit(fn(ta.value, ta.selectionStart, ta.selectionEnd));
-  };
-
-  const tools: ({ label: string; Icon: LucideIcon; run: () => void } | "|")[] = [
-    { label: "제목 (Ctrl+1/2/3)", Icon: Heading2, run: () => run((v, s) => setHeading(v, s, 2)) },
-    { label: "굵게 (Ctrl+B)", Icon: Bold, run: () => wrap("**") },
-    { label: "기울임 (Ctrl+I)", Icon: Italic, run: () => wrap("*") },
-    { label: "취소선 (Ctrl+Shift+X)", Icon: Strikethrough, run: () => wrap("~~") },
+  const tools: ({ label: string; Icon: LucideIcon; run: () => void; on?: boolean } | "|")[] = [
+    { label: "제목 (Ctrl+1/2/3)", Icon: Heading2, run: withView((v) => (runOn(v, (d, s) => setHeading(d, s, 2)), v.focus())) },
+    { label: "굵게 (Ctrl+B)", Icon: Bold, run: withView((v) => wrapSel(v, "**")) },
+    { label: "기울임 (Ctrl+I)", Icon: Italic, run: withView((v) => wrapSel(v, "*")) },
+    { label: "취소선 (Ctrl+Shift+X)", Icon: Strikethrough, run: withView((v) => wrapSel(v, "~~")) },
+    {
+      label: pen ? "형광펜 끄기 (Esc)" : "형광펜 — 켜고 드래그해서 칠하기, 칠한 곳을 다시 드래그하면 지우기",
+      Icon: Highlighter,
+      run: () => setPen((p) => !p),
+      on: pen,
+    },
     "|",
-    { label: "목록", Icon: List, run: () => prefixLines("- ") },
-    { label: "번호 목록", Icon: ListOrdered, run: () => prefixLines("1. ") },
-    { label: "체크리스트 (Ctrl+Enter)", Icon: ListChecks, run: () => run(toggleTaskLines) },
-    { label: "인용", Icon: Quote, run: () => prefixLines("> ") },
+    { label: "목록", Icon: List, run: withView((v) => prefixLines(v, "- ")) },
+    { label: "번호 목록", Icon: ListOrdered, run: withView((v) => prefixLines(v, "1. ")) },
+    { label: "체크리스트 (Ctrl+Enter)", Icon: ListChecks, run: withView((v) => (runOn(v, toggleTaskLines), v.focus())) },
+    { label: "인용", Icon: Quote, run: withView((v) => prefixLines(v, "> ")) },
     "|",
-    { label: "링크 (Ctrl+K)", Icon: Link2, run: insertLink },
-    { label: "인라인 코드", Icon: Code, run: () => wrap("`", "`", "code") },
-    { label: "코드 블록", Icon: SquareCode, run: () => insertBlock("```\n코드\n```") },
-    { label: "표", Icon: Table2, run: () => insertBlock("| 항목 | 내용 |\n| --- | --- |\n|  |  |") },
-    { label: "구분선", Icon: Minus, run: () => insertBlock("---") },
+    { label: "링크 (Ctrl+K)", Icon: Link2, run: withView(insertLink) },
+    { label: "인라인 코드", Icon: Code, run: withView((v) => wrapSel(v, "`", "`", "code")) },
+    { label: "코드 블록", Icon: SquareCode, run: withView((v) => insertBlock(v, "```\n코드\n```")) },
+    { label: "표", Icon: Table2, run: withView((v) => insertBlock(v, "| 항목 | 내용 |\n| --- | --- |\n|  |  |")) },
+    { label: "구분선", Icon: Minus, run: withView((v) => insertBlock(v, "---")) },
   ];
 
-  // ── 키보드 ──────────────────────────────
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 한글 조합 중에는 건드리지 않음
-    const ta = e.currentTarget;
-    const { selectionStart: s, selectionEnd: end, value: v } = ta;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    const stop = () => e.preventDefault();
-
-    // Ctrl 조합
-    if (mod && !e.altKey) {
-      if (!e.shiftKey) {
-        if (k === "b") return stop(), wrap("**");
-        if (k === "i") return stop(), wrap("*");
-        if (k === "k") return stop(), insertLink();
-        if (k === "enter") return stop(), run(toggleTaskLines);
-        if (["0", "1", "2", "3"].includes(k)) return stop(), applyEdit(setHeading(v, s, Number(k)));
-      } else {
-        if (k === "d") return stop(), run(duplicateLines);
-        if (k === "x") return stop(), wrap("~~");
-      }
-    }
-
-    // Alt+↑/↓ 줄 이동
-    if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      stop();
-      return run((v2, s2, e2) => moveLines(v2, s2, e2, e.key === "ArrowUp" ? -1 : 1));
-    }
-
-    if (e.key === "Enter" && !mod && !e.altKey) {
-      if (e.shiftKey) return stop(), run(handleShiftEnter);
-      const ed = handleEnter(v, s, end);
-      if (ed) {
-        stop();
-        applyEdit(ed);
-      }
-      return;
-    }
-
-    if (e.key === "Tab" && !mod) {
-      stop();
-      if (e.shiftKey) return run((v2, s2, e2) => shiftLines(v2, s2, e2, true));
-      // 목록 줄이거나 여러 줄 선택 → 들여쓰기, 그 외에는 공백 2칸
-      if (s !== end || isListLine(v, s)) return run((v2, s2, e2) => shiftLines(v2, s2, e2, false));
-      return insertText("  ");
-    }
-
-    if (e.key === "Escape") return stop(), onExitEdit();
-
-    // 텍스트를 선택한 채로 * ` ~ ( [ " 를 누르면 감싸기
-    if (s !== end && !mod && !e.altKey && WRAP_PAIRS[e.key]) {
-      stop();
-      return wrap(e.key, WRAP_PAIRS[e.key]);
-    }
-  };
-
-  // 텍스트를 선택한 상태에서 URL을 붙여넣으면 자동으로 [선택](URL) 링크로 만든다
-  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const ta = taRef.current;
-    const text = e.clipboardData.getData("text/plain").trim();
-    if (!ta || ta.selectionStart === ta.selectionEnd || !URL_RE.test(text)) return;
-    e.preventDefault();
-    const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
-    replaceRange(ta.selectionStart, ta.selectionEnd, `[${sel}](${text})`);
-  };
-
-  // 분할 보기: 편집기 스크롤에 맞춰 미리보기도 비율대로 스크롤
-  const onSourceScroll = () => {
-    const ta = taRef.current;
-    const pv = previewRef.current;
-    if (!ta || !pv || mode !== "split") return;
-    const ratio = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
-    pv.scrollTop = ratio * (pv.scrollHeight - pv.clientHeight);
+  // ── 형광펜: 미리보기에서 드래그 → 원문 위치로 바꿔서 칠한다 ──────────────
+  const onPreviewMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    const view = viewRef.current;
+    if (!penActive || !view) return;
+    const root = e.currentTarget;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    if (deferred !== value) return; // 미리보기가 최신 원문을 아직 못 따라온 순간
+    const range = sel.getRangeAt(0);
+    const s = previewPointToSource(root, range.startContainer, range.startOffset, "start");
+    const t = previewPointToSource(root, range.endContainer, range.endOffset, "end");
+    if (s === null || t === null || s >= t) return;
+    const ed = toggleHighlight(view.state.doc.toString(), s, t);
+    if (!ed) return;
+    holdPreviewScroll.current = true;
+    sel.removeAllRanges();
+    view.dispatch({
+      changes: { from: ed.start, to: ed.end, insert: ed.text },
+      userEvent: "input.highlight",
+      annotations: isolateHistory.of("full"),
+    });
+    window.setTimeout(() => (holdPreviewScroll.current = false), 150);
   };
 
   // ── 미리보기 클릭: 링크 열기 / 체크박스 토글 ──────────────
   const onPreviewClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
+    if (penActive) {
+      e.preventDefault(); // 형광펜 중에는 링크·체크박스가 눌리지 않게
+      return;
+    }
 
     if (target instanceof HTMLInputElement && target.type === "checkbox") {
       e.preventDefault();
       const boxes = Array.from(e.currentTarget.querySelectorAll('input[type="checkbox"]'));
       const next = toggleTaskAt(value, boxes.indexOf(target));
-      if (next !== null) onChange(next);
+      if (next === null) return;
+      const view = viewRef.current;
+      if (view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next }, userEvent: "input.task" });
+      else onChange(next);
       return;
     }
 
@@ -272,31 +443,30 @@ export function Editor({
   };
 
   return (
-    <div className={`editor mode-${mode}`}>
-      {mode !== "preview" && (
+    <div className={`editor mode-${mode} ${penActive ? "pen-on" : ""}`}>
+      {editorVisible && (
         <div className="editor-pane">
           <div className="toolbar" role="toolbar" aria-label="서식">
             {tools.map((t, i) =>
               t === "|" ? (
                 <span key={i} className="sep" />
               ) : (
-                <button key={t.label} className="tool" title={t.label} aria-label={t.label} onClick={t.run}>
+                <button
+                  key={t.label}
+                  className={`tool ${t.on ? "on" : ""}`}
+                  title={t.label}
+                  aria-label={t.label}
+                  aria-pressed={t.on}
+                  onMouseDown={(e) => e.preventDefault()} // 편집기 선택이 풀리지 않게
+                  onClick={t.run}
+                >
                   <t.Icon size={16} strokeWidth={1.9} />
                 </button>
               ),
             )}
+            {pen && <span className="pen-hint">형광펜 · 드래그해서 칠하기 · Esc로 끄기</span>}
           </div>
-          <textarea
-            ref={taRef}
-            className="source"
-            value={value}
-            spellCheck={false}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            onScroll={onSourceScroll}
-            placeholder="마크다운으로 작성하세요…  (Esc: 보기 모드)"
-          />
+          <div className="source" ref={hostRef} />
         </div>
       )}
       {mode !== "edit" && (
@@ -304,6 +474,7 @@ export function Editor({
           <article
             className="markdown-body"
             onClick={onPreviewClick}
+            onMouseUp={onPreviewMouseUp}
             dangerouslySetInnerHTML={{ __html: html }}
           />
         </div>

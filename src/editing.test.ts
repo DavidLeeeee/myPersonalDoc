@@ -47,4 +47,27 @@ const src = "- [ ] a\n```\n- [ ] code\n```\n> - [x] q\n1. [ ] n";
 ck("toggleAt 0", E.toggleTaskAt(src, 0), src.replace("- [ ] a", "- [x] a"));
 ck("toggleAt 1 skips code", E.toggleTaskAt(src, 1), src.replace("> - [x] q", "> - [ ] q"));
 ck("toggleAt 2", E.toggleTaskAt(src, 2), src.replace("1. [ ] n", "1. [x] n"));
+
+// ── 형광펜 ──
+function hl(src: string) {
+  // « » 사이가 드래그한 영역
+  const s = src.indexOf("«"), e = src.indexOf("»") - 1;
+  const v = src.replace("«", "").replace("»", "");
+  const ed = E.toggleHighlight(v, s, e);
+  return ed ? v.slice(0, ed.start) + ed.text + v.slice(ed.end) : null;
+}
+ck("hl basic", hl("오늘 «중요한 일»을 했다"), "오늘 ==중요한 일==을 했다");
+ck("hl trims spaces", hl("a« word »b"), "a ==word== b");
+ck("hl erase all", hl("오늘 «==중요한 일==»을"), "오늘 중요한 일을");
+ck("hl erase inside", hl("==abc«de»fg=="), "==abc==de==fg==");
+ck("hl merge overlap", hl("==abc== d«ef gh»i"), "==abc== d==ef gh==i");
+ck("hl merge both", hl("==ab==c«d==ef==g»h"), "==ab==c==defg==h");
+ck("hl join adjacent", hl("==ab==«cd»"), "==abcd==");
+ck("hl list prefix kept", hl("«- 할 일 하나\n- 할 일 둘»"), "- ==할 일 하나==\n- ==할 일 둘==");
+ck("hl heading prefix", hl("«## 제목»"), "## ==제목==");
+ck("hl task prefix", hl("«- [ ] 체크 항목»"), "- [ ] ==체크 항목==");
+ck("hl skips code fence", hl("«a\n```\ncode\n```\nb»"), "==a==\n```\ncode\n```\n==b==");
+ck("hl skips blank", hl("«x\n\ny»"), "==x==\n\n==y==");
+ck("hl only spaces -> null", hl("a«   »b"), null);
+ck("hl single char", hl("a«b»c"), "a==b==c");
 process.exit(fails ? 1 : 0);
